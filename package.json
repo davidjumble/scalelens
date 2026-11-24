@@ -1,0 +1,136 @@
+{
+  "name": "scalelens",
+  "displayName": "Scalelens",
+  "description": "See how your backend code behaves from 10 to 10,000 messages, while you write it.",
+  "version": "0.1.0",
+  "publisher": "scalelens",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Linters",
+    "Visualization",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:typescript",
+    "onLanguage:javascript"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "scalelens.toggleHeatMap",
+        "title": "Scalelens: Toggle heat map"
+      },
+      {
+        "command": "scalelens.setLoad",
+        "title": "Scalelens: Set load…"
+      },
+      {
+        "command": "scalelens.openConfig",
+        "title": "Scalelens: Open config"
+      }
+    ],
+    "configuration": {
+      "title": "Scalelens",
+      "properties": {
+        "scalelens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable Scalelens analysis."
+        },
+        "scalelens.heatMap": {
+          "type": "boolean",
+          "default": true,
+          "description": "Tint lines by how close they are to a scaling limit."
+        },
+        "scalelens.palette": {
+          "type": "string",
+          "enum": [
+            "default",
+            "colorblind"
+          ],
+          "default": "default",
+          "description": "Heat map colour palette."
+        },
+        "scalelens.load": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "Override the selected load (messages per invocation)."
+        },
+        "scalelens.loadLevels": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "default": null,
+          "description": "Override config loadLevels."
+        },
+        "scalelens.downstream.rateLimitRps": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "Override downstream.rateLimitRps."
+        },
+        "scalelens.downstream.p99LatencyMs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "Override downstream.p99LatencyMs."
+        },
+        "scalelens.lambda.timeoutMs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "Override lambda.timeoutMs."
+        },
+        "scalelens.defaultHttpTimeoutMs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "Override defaultHttpTimeoutMs."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "tsc -p test/e2e && vscode-test",
+    "package": "vsce package",
+    "vscode:prepublish": "npm run build -- --production"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.20.5",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "mocha": "^12.0.3",
+    "vitest": "^5.1.1"
+  },
+  "dependencies": {
+    "typescript": "~6.0.3"
+  }
+}

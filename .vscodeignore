@@ -1,0 +1,18 @@
+# Everything the extension needs at runtime is bundled into dist/extension.js,
+# so the .vsix only ships dist/, media/, package.json, README.md and LICENSE.
+.vscode/**
+.vscode-test/**
+.vscode-test.mjs
+.github/**
+src/**
+test/**
+out/**
+examples/**
+node_modules/**
+**/*.map
+**/*.ts
+tsconfig.json
+esbuild.mjs
+vitest.config.mts
+scalelens.config.json
+.gitignore
