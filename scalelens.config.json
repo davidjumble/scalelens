@@ -1,0 +1,7 @@
+{
+  "loadLevels": [10, 100, 1000, 10000],
+  "defaultLoad": 100,
+  "downstream": { "rateLimitRps": 100, "p99LatencyMs": 300 },
+  "lambda": { "timeoutMs": 30000 },
+  "defaultHttpTimeoutMs": 5000
+}

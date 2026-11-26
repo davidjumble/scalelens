@@ -16,7 +16,9 @@
   "main": "./dist/extension.js",
   "activationEvents": [
     "onLanguage:typescript",
-    "onLanguage:javascript"
+    "onLanguage:javascript",
+    "onLanguage:typescriptreact",
+    "onLanguage:javascriptreact"
   ],
   "contributes": {
     "commands": [
@@ -116,7 +118,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "tsc -p test/e2e && vscode-test",
-    "package": "vsce package",
+    "package": "vsce package --allow-missing-repository",
     "vscode:prepublish": "npm run build -- --production"
   },
   "devDependencies": {
@@ -132,5 +134,14 @@
   },
   "dependencies": {
     "typescript": "~6.0.3"
-  }
+  },
+  "keywords": [
+    "aws",
+    "lambda",
+    "sqs",
+    "scalability",
+    "load",
+    "performance",
+    "linter"
+  ]
 }
