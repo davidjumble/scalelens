@@ -14,9 +14,7 @@ It currently understands AWS Lambda + SQS handlers making HTTP calls with `axios
 1. Build it (`npm install && npm run package`) or download `scalelens-x.y.z.vsix` from the latest release.
 2. In VS Code: **Extensions** view → `…` menu → **Install from VSIX…** → pick the file.
    Or from a terminal: `code --install-extension scalelens-0.1.0.vsix`
-3. Open any Lambda handler, or one of the examples from this repo:
-   - `examples/order-sync-handler.ts`: axios calls fanned out with `Promise.allSettled(... .map(...))`
-   - `examples/order-sync-handler.ts`: the same problems written differently: a client class with its own axios instance, `fetch`, a push-in-a-loop `Promise.all` and a `forEach(async ...)` fire-and-forget
+3. Open any Lambda handler, or `examples/order-sync-handler.ts` from this repo: an SQS handler with a client class (its own axios instance, no timeout), `fetch` without a signal, `Promise.all` over `.map` and over an array pushed in a loop, a `forEach(async ...)` fire-and-forget, and no `batchItemFailures`.
 
 ### Option 2: run from source
 Requirements: Node 22+, VS Code 1.90+.
