@@ -4,14 +4,14 @@ See how your backend code behaves from 10 to 10,000 messages, while you write it
 
 Scalelens is a VS Code extension that tints lines of TypeScript/JavaScript by how close they are to breaking under load: 🔵 great · 🟢 good · 🟡 worse · 🟠 really worse · 🔴 very bad. Change the load in the status bar and watch the file re-colour.
 
-<!-- TODO: record a GIF (media/demo.gif) once the repo has a public URL -->
+<!-- TODO: record a GIF (media/demo.gif) -->
 
 It currently understands AWS Lambda + SQS handlers making HTTP calls with `axios`, `fetch` or `got`, including clients wrapped in a class (`this.http.get(...)`).
 
 ## Try it
 
 ### Option 1: install the .vsix (no build needed)
-1. Build it (`npm install && npm run package`) or download `scalelens-x.y.z.vsix` from the latest release.
+1. Download `scalelens-x.y.z.vsix` from the [latest release](https://github.com/davidjumble/scalelens/releases/latest).
 2. In VS Code: **Extensions** view → `…` menu → **Install from VSIX…** → pick the file.
    Or from a terminal: `code --install-extension scalelens-0.1.0.vsix`
 3. Open any Lambda handler, or `examples/order-sync-handler.ts` from this repo: an SQS handler with a client class (its own axios instance, no timeout), `fetch` without a signal, `Promise.all` over `.map` and over an array pushed in a loop, a `forEach(async ...)` fire-and-forget, and no `batchItemFailures`.
@@ -90,10 +90,17 @@ npm run test:watch
 
 Logs go to **Output → Scalelens**.
 
-## Packaging
+## Packaging and releases
 ```bash
-npm run package   # produces scalelens-x.y.z.vsix
+npm run package   # produces scalelens-x.y.z.vsix locally
 ```
+To publish a release: bump `version` in `package.json`, commit, then tag and push:
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+GitHub Actions runs the tests, builds the `.vsix` and attaches it to a GitHub Release. The tag must match the `package.json` version.
+
+CI also runs typecheck, build, unit tests and the VS Code e2e tests on every push and pull request (Ubuntu under `xvfb-run -a`, and macOS).
 
 ## How it works
 `src/core` parses each file with the TypeScript compiler API (syntax only), finds functions that make network calls, runs the rules, and scores each finding as `demand / limit` at the selected load. `src/editor` turns findings into diagnostics, line tints and hovers. `core` has no VS Code dependency.
