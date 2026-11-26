@@ -1,6 +1,12 @@
 # Scalelens
 
+[![CI](https://github.com/davidjumble/scalelens/actions/workflows/ci.yml/badge.svg)](https://github.com/davidjumble/scalelens/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/davidjumble/scalelens)](https://github.com/davidjumble/scalelens/releases/latest)
+
 See how your backend code behaves from 10 to 10,000 messages, while you write it.
+
+> **⬇️ Try it now, no build needed:** download the `.vsix` file from the [latest release](https://github.com/davidjumble/scalelens/releases/latest), then in VS Code go to **Extensions → `…` menu → Install from VSIX…** and pick it.
+> Scalelens isn't on the VS Code Marketplace yet, so this is how to install it. Version 0.1.0 includes the first three rules; the rest are [coming soon](#rules).
 
 Scalelens is a VS Code extension that tints lines of TypeScript/JavaScript by how close they are to breaking under load: 🔵 great · 🟢 good · 🟡 worse · 🟠 really worse · 🔴 very bad. Change the load in the status bar and watch the file re-colour.
 
@@ -11,10 +17,10 @@ It currently understands AWS Lambda + SQS handlers making HTTP calls with `axios
 ## Try it
 
 ### Option 1: install the .vsix (no build needed)
-1. Download `scalelens-x.y.z.vsix` from the [latest release](https://github.com/davidjumble/scalelens/releases/latest).
+1. Go to the [latest release](https://github.com/davidjumble/scalelens/releases/latest) and download `scalelens-x.y.z.vsix` from its **Assets**.
 2. In VS Code: **Extensions** view → `…` menu → **Install from VSIX…** → pick the file.
    Or from a terminal: `code --install-extension scalelens-0.1.0.vsix`
-3. Open any Lambda handler, or `examples/order-sync-handler.ts` from this repo: an SQS handler with a client class (its own axios instance, no timeout), `fetch` without a signal, `Promise.all` over `.map` and over an array pushed in a loop, a `forEach(async ...)` fire-and-forget, and no `batchItemFailures`.
+3. Reload the window if VS Code asks, then open any Lambda handler, or `examples/order-sync-handler.ts` from this repo: an SQS handler with a client class (its own axios instance, no timeout), `fetch` without a signal, `Promise.all` over `.map` and over an array pushed in a loop, a `forEach(async ...)` fire-and-forget, and no `batchItemFailures`.
 
 ### Option 2: run from source
 Requirements: Node 22+, VS Code 1.90+.
@@ -24,6 +30,9 @@ npm run build
 code .
 ```
 Press **F5**. A second VS Code window (the Extension Development Host) opens with Scalelens loaded. Open `examples/order-sync-handler.ts` in that window.
+
+### Updating and uninstalling
+Extensions installed from a `.vsix` don't update automatically. To update, download the newer `.vsix` from [Releases](https://github.com/davidjumble/scalelens/releases) and install it the same way; it replaces the old version. To remove Scalelens, uninstall it from the **Extensions** view like any other extension.
 
 ## Using it
 - **Change the load:** click `Scalelens: 100 msgs` in the status bar and pick 10 / 100 / 1,000 / 10,000.
@@ -84,8 +93,9 @@ Diagnostics: 🔴 very bad → error, 🟠 really worse → warning, 🟡 worse 
 
 ## Testing
 ```bash
-npm test          # unit tests for src/core
+npm test           # unit tests for src/core
 npm run test:watch
+npm run test:e2e   # extension tests in a real VS Code (downloads it on first run)
 ```
 
 Logs go to **Output → Scalelens**.
