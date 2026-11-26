@@ -6,7 +6,7 @@ Scalelens is a VS Code extension that tints lines of TypeScript/JavaScript by ho
 
 <!-- TODO: record a GIF (media/demo.gif) once the repo has a public URL -->
 
-It currently understands AWS Lambda + SQS handlers making HTTP calls with `axios`, `fetch` or `got`.
+It currently understands AWS Lambda + SQS handlers making HTTP calls with `axios`, `fetch` or `got`, including clients wrapped in a class (`this.http.get(...)`).
 
 ## Try it
 
@@ -14,7 +14,9 @@ It currently understands AWS Lambda + SQS handlers making HTTP calls with `axios
 1. Build it (`npm install && npm run package`) or download `scalelens-x.y.z.vsix` from the latest release.
 2. In VS Code: **Extensions** view → `…` menu → **Install from VSIX…** → pick the file.
    Or from a terminal: `code --install-extension scalelens-0.1.0.vsix`
-3. Open any Lambda handler, or `examples/order-sync-handler.ts` from this repo.
+3. Open any Lambda handler, or one of the examples from this repo:
+   - `examples/order-sync-handler.ts`: axios calls fanned out with `Promise.allSettled(... .map(...))`
+   - `examples/order-sync-handler.ts`: the same problems written differently: a client class with its own axios instance, `fetch`, a push-in-a-loop `Promise.all` and a `forEach(async ...)` fire-and-forget
 
 ### Option 2: run from source
 Requirements: Node 22+, VS Code 1.90+.
@@ -36,7 +38,7 @@ Only lines with a finding are tinted. Each level also has its own gutter shape (
 ## Rules
 | Rule | Catches |
 |---|---|
-| `unbounded-fanout` | `Promise.all` over `.map` of HTTP calls with no concurrency limit |
+| `unbounded-fanout` | `Promise.all` over `.map` of HTTP calls (or over an array `push`ed in a loop), and `forEach(async ...)` fire-and-forget, with no concurrency limit |
 | `http-no-timeout` | HTTP calls without a timeout |
 | `sqs-no-partial-batch` | SQS handlers that don't return `batchItemFailures` |
 | `swallowed-throttle` | `catch` blocks that hide 429s/5xx as normal values *(coming soon)* |

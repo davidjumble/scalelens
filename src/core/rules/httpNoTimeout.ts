@@ -53,7 +53,7 @@ export function amplification(ctx: RuleContext): (call: ts.Node) => string | und
   return ctx.memo('amplification', () => {
     const unbounded = fanoutSites(ctx).filter((s) => s.status === 'unbounded');
     const roots = new Set<string>();
-    for (const s of unbounded) for (const n of namesCalledIn(s.callback)) roots.add(n);
+    for (const s of unbounded) for (const n of namesCalledIn(ctx, s.callback)) roots.add(n);
     const viaFanout = ctx.io.reachableFrom(roots);
 
     return (call: ts.Node) => {

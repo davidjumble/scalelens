@@ -4,6 +4,9 @@
  * Catches: Promise.all / allSettled / any / race whose first argument is `x.map(cb)` or
  * `Array.from(x, cb)` (directly, or via a same-file `const promises = x.map(cb)`), where `cb`
  * does network I/O directly or calls an I/O function. Every item becomes a request at once.
+ * Also catches the hand-written versions of the same thing:
+ *   - `const ps = []; for (...) ps.push(io()); await Promise.all(ps)` (push inside a loop)
+ *   - `items.forEach(async (i) => await io(i))`: fire-and-forget, nothing even awaits it
  *
  * Not a problem (emits `great`):
  *   - the I/O inside cb is wrapped in a limiter call: limit(() => ...), limiter(...), pLimit(n)(...),
@@ -12,7 +15,7 @@
  *     `for (const batch of chunk(items, n)) await Promise.all(batch.map(...))`
  *
  * Deliberately misses:
- *   - fan-out without a combinator (`items.forEach(async i => await fetch(i))`)
+ *   - other unawaited fan-out (`for (const i of items) void fetch(i)`)
  *   - limiters defined elsewhere and referenced indirectly (`items.map(limitedFetch)`)
  *   - the *size* of a limiter or chunk: any limiter counts as good, even pLimit(10_000)
  *   - where the array comes from: we assume roughly one item per message
@@ -20,7 +23,7 @@
  * Heat: concurrent calls ≈ load L, ratio = L / downstream.rateLimitRps.
  */
 import * as ts from 'typescript';
-import { calleeName, dottedName, isFunctionNode, rangeOf, strip, walk } from '../ast';
+import { calleeName, dottedName, enclosingFunctions, isFunctionNode, isLoop, rangeOf, strip, walk } from '../ast';
 import { formatNumber, heatFromRatio } from '../heat';
 import { fixed, type Rule, type RuleContext } from '../ruleContext';
 
@@ -35,10 +38,13 @@ const CHUNK_NAME = /^(chunk|batch)/i;
 
 export type FanoutStatus = 'unbounded' | 'limited' | 'chunked';
 
+export type FanoutKind = 'combinator' | 'push' | 'forEach';
+
 export interface FanoutSite {
-  /** The Promise.xxx(...) call. */
+  kind: FanoutKind;
+  /** The Promise.xxx(...) call, or the x.forEach(...) call. */
   call: ts.CallExpression;
-  /** x.map(cb) or Array.from(x, cb). */
+  /** x.map(cb), Array.from(x, cb), ps.push(io) or x.forEach(cb). */
   mapCall: ts.CallExpression;
   source: ts.Expression;
   callback: ts.Expression;
@@ -51,9 +57,18 @@ export function fanoutSites(ctx: RuleContext): FanoutSite[] {
     const out: FanoutSite[] = [];
     walk(ctx.sf, (n) => {
       if (!ts.isCallExpression(n)) return;
+      const callee = strip(n.expression);
+      // items.forEach(async (i) => ...): every item starts at once, and nobody awaits them.
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'forEach' && n.arguments[0]) {
+        const callback = n.arguments[0];
+        if (!callbackDoesIo(ctx, callback)) return;
+        const status: FanoutStatus = isChunked(ctx, callee.expression, n) ? 'chunked' : isLimited(ctx, callback) ? 'limited' : 'unbounded';
+        out.push({ kind: 'forEach', call: n, mapCall: n, source: callee.expression, callback, status });
+        return;
+      }
       const name = dottedName(n.expression);
       if (!name || !COMBINATORS.has(name) || !n.arguments[0]) return;
-      const mapped = mappedArray(ctx, n.arguments[0]);
+      const mapped = mappedArray(ctx, n.arguments[0]) ?? pushedInLoop(ctx, n.arguments[0]);
       if (!mapped || !callbackDoesIo(ctx, mapped.callback)) return;
       const status: FanoutStatus = isChunked(ctx, mapped.source, n)
         ? 'chunked'
@@ -66,10 +81,50 @@ export function fanoutSites(ctx: RuleContext): FanoutSite[] {
   });
 }
 
-function mappedArray(
-  ctx: RuleContext,
-  arg: ts.Expression,
-): { mapCall: ts.CallExpression; source: ts.Expression; callback: ts.Expression } | undefined {
+interface Mapped {
+  kind: FanoutKind;
+  mapCall: ts.CallExpression;
+  source: ts.Expression;
+  callback: ts.Expression;
+}
+
+/**
+ * const ps: Promise<X>[] = [];
+ * for (const item of items) ps.push(io(item));
+ * await Promise.all(ps);
+ * The pushed expression plays the role of the map callback. Requires the push to sit in a loop.
+ */
+function pushedInLoop(ctx: RuleContext, arg: ts.Expression): Mapped | undefined {
+  const id = strip(arg);
+  if (!ts.isIdentifier(id)) return undefined;
+  const decls = ctx.io.variables.get(id.text) ?? [];
+  const init = decls.length === 1 && decls[0]!.initializer ? strip(decls[0]!.initializer) : undefined;
+  if (!init || !ts.isArrayLiteralExpression(init) || init.elements.length > 0) return undefined;
+  const scope: ts.Node = enclosingFunctions(decls[0]!)[0] ?? ctx.sf;
+  let found: Mapped | undefined;
+  walk(scope, (n) => {
+    if (found) return false;
+    if (!ts.isCallExpression(n) || !n.arguments[0]) return undefined;
+    const callee = strip(n.expression);
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'push') return undefined;
+    const recv = strip(callee.expression);
+    if (!ts.isIdentifier(recv) || recv.text !== id.text || !ctx.io.containsIo(n.arguments[0])) return undefined;
+    let loop: ts.Node | undefined;
+    for (let p = n.parent; p && p !== scope && !isFunctionNode(p); p = p.parent) {
+      if (isLoop(p)) {
+        loop = p;
+        break;
+      }
+    }
+    if (!loop) return undefined;
+    const source = ts.isForOfStatement(loop) || ts.isForInStatement(loop) ? loop.expression : recv;
+    found = { kind: 'push', mapCall: n, source, callback: n.arguments[0] };
+    return false;
+  });
+  return found;
+}
+
+function mappedArray(ctx: RuleContext, arg: ts.Expression): Mapped | undefined {
   let e = strip(arg);
   // const promises = items.map(...); await Promise.all(promises);
   if (ts.isIdentifier(e)) {
@@ -80,10 +135,10 @@ function mappedArray(
   if (!ts.isCallExpression(e)) return undefined;
   const callee = strip(e.expression);
   if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'map' && e.arguments[0]) {
-    return { mapCall: e, source: callee.expression, callback: e.arguments[0] };
+    return { kind: 'combinator', mapCall: e, source: callee.expression, callback: e.arguments[0] };
   }
   if (dottedName(callee) === 'Array.from' && e.arguments[0] && e.arguments[1]) {
-    return { mapCall: e, source: e.arguments[0], callback: e.arguments[1] };
+    return { kind: 'combinator', mapCall: e, source: e.arguments[0], callback: e.arguments[1] };
   }
   return undefined;
 }
@@ -161,7 +216,7 @@ function isChunked(ctx: RuleContext, source: ts.Expression, at: ts.Node): boolea
 }
 
 /** Names called (or passed as callbacks) inside a fan-out callback: the entry points it reaches. */
-export function namesCalledIn(callback: ts.Expression): Set<string> {
+export function namesCalledIn(ctx: RuleContext, callback: ts.Expression): Set<string> {
   const names = new Set<string>();
   const cb = strip(callback);
   if (ts.isIdentifier(cb)) {
@@ -170,8 +225,8 @@ export function namesCalledIn(callback: ts.Expression): Set<string> {
   }
   walk(cb, (n) => {
     if (!ts.isCallExpression(n)) return;
-    const callee = strip(n.expression);
-    if (ts.isIdentifier(callee)) names.add(callee.text);
+    const name = ctx.io.calledName(n);
+    if (name) names.add(name);
     for (const a of n.arguments) {
       const s = strip(a);
       if (ts.isIdentifier(s)) names.add(s.text);
@@ -200,6 +255,21 @@ export const unboundedFanout: Rule = (ctx) => {
         title: 'Chunked fan-out',
         explanation: 'The array is split into chunks first, so only one chunk of requests is in flight at a time.',
         evaluate: fixed('great', 'in-flight requests capped by the chunk size'),
+      });
+    }
+    if (site.kind === 'forEach') {
+      return ctx.finding({
+        ruleId: 'unbounded-fanout',
+        range,
+        title: 'Fire-and-forget fan-out',
+        explanation:
+          `forEach doesn't wait for async callbacks: every item fires a request at once (~${formatNumber(R)}/s allowed downstream), ` +
+          `nothing awaits them, so the Lambda can return or freeze mid-request and errors are lost. ` +
+          'Use `for...of` with `await`, or `Promise.all` with a concurrency limiter.',
+        evaluate: (L) => {
+          const ratio = L / R;
+          return { heat: heatFromRatio(ratio), ratio, note: `~${formatNumber(L)} unawaited concurrent requests vs ~${formatNumber(R)} rps limit` };
+        },
       });
     }
     return ctx.finding({

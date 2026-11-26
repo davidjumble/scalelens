@@ -10,14 +10,20 @@
  * "axios" / "got" means the literal identifier, or any local name bound to the module by
  * `import x from 'axios'`, `import * as x from 'axios'` or `const x = require('axios')`.
  *
+ * Instances can live in a variable or on a class field (`private http = axios.create()`, or
+ * `this.http = axios.create()` in the constructor), used as `this.http.get(...)`.
+ *
+ * Class methods are tracked as "Class.method". Calls are followed for `this.method()` inside the
+ * class, `obj.method()` where `const obj = new Class()`, and static `Class.method()`.
+ *
  * Deliberately missed (keeps the heuristic simple and predictable):
  *   - other HTTP clients (AWS SDK, node:http, undici, superagent, NestJS HttpService, ...)
- *   - instances stored on `this` or passed in as parameters (`this.http.get(...)`)
- *   - cross-file calls: an imported helper that does I/O is invisible
- *   - methods on classes/objects; only named functions are tracked (see trackFunction)
+ *   - instances passed in as parameters or injected (`constructor(private http: AxiosInstance)`)
+ *   - cross-file calls: an imported helper or client class that does I/O is invisible
+ *   - methods on object literals, and inheritance (`super.get()`, methods from a base class)
  */
 import * as ts from 'typescript';
-import { hasExportModifier, hasProperty, strip, walk, type FunctionNode, type Tri } from './ast';
+import { dottedName, hasExportModifier, hasProperty, strip, walk, type FunctionNode, type Tri } from './ast';
 
 export type HttpClient = 'fetch' | 'axios' | 'got';
 
@@ -35,7 +41,7 @@ export interface IoCall {
 export interface ClientInstance {
   name: string;
   client: 'axios' | 'got';
-  declaration: ts.VariableDeclaration;
+  declaration: ts.Node;
   /** Options object passed to create()/extend(), if any. */
   options?: ts.Expression;
   /** Whether the instance sets `timeout` (in create() options or via `x.defaults.timeout = ...`). */
@@ -73,6 +79,8 @@ export class IoGraph {
   readonly functions: FunctionInfo[] = [];
   readonly functionsByNode = new Map<ts.Node, FunctionInfo>();
   readonly ioFunctionNames = new Set<string>();
+  /** Class declarations in the file, by name. */
+  readonly classNames = new Set<string>();
   /** All `const/let/var x = <init>` declarations by name, for resolving identifiers. */
   readonly variables = new Map<string, ts.VariableDeclaration[]>();
   /** Every network I/O call in the file. */
@@ -95,8 +103,34 @@ export class IoGraph {
 
   /** Is this a call to (or a callback reference to) a same-file I/O function? */
   isIoFunctionCall(call: ts.CallExpression): boolean {
+    const name = this.calledName(call);
+    return name !== undefined && this.ioFunctionNames.has(name);
+  }
+
+  /**
+   * The tracked-function name a call refers to: `foo()` → "foo", `this.reserve()` inside class
+   * Inventory → "Inventory.reserve", `inventory.reserve()` with `const inventory = new Inventory()`
+   * → "Inventory.reserve", `Inventory.create()` → "Inventory.create". Undefined otherwise.
+   */
+  calledName(call: ts.CallExpression): string | undefined {
     const callee = strip(call.expression);
-    return ts.isIdentifier(callee) && this.ioFunctionNames.has(callee.text);
+    if (ts.isIdentifier(callee)) return callee.text;
+    if (!ts.isPropertyAccessExpression(callee)) return undefined;
+    const method = callee.name.text;
+    const recv = strip(callee.expression);
+    if (recv.kind === ts.SyntaxKind.ThisKeyword) {
+      const cls = enclosingClassName(call);
+      return cls ? `${cls}.${method}` : undefined;
+    }
+    if (ts.isIdentifier(recv)) {
+      if (this.classNames.has(recv.text)) return `${recv.text}.${method}`;
+      const decls = this.variables.get(recv.text) ?? [];
+      const init = decls.length === 1 && decls[0]!.initializer ? strip(decls[0]!.initializer) : undefined;
+      if (init && ts.isNewExpression(init) && ts.isIdentifier(init.expression) && this.classNames.has(init.expression.text)) {
+        return `${init.expression.text}.${method}`;
+      }
+    }
+    return undefined;
   }
 
   /** Network I/O, or a call to an I/O function. */
@@ -110,7 +144,7 @@ export class IoGraph {
     walk(node, (n) => {
       if (found) return false;
       if (ts.isIdentifier(n) && this.ioFunctionNames.has(n.text) && isCalledOrPassed(n)) found = true;
-      else if (ts.isCallExpression(n) && this.ioCallByNode.has(n)) found = true;
+      else if (ts.isCallExpression(n) && this.isIoish(n)) found = true;
       return !found;
     });
     return found;
@@ -193,6 +227,7 @@ export class IoGraph {
           }
         }
       }
+      if (ts.isClassDeclaration(n) && n.name) this.classNames.add(n.name.text);
       if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
         const list = this.variables.get(n.name.text) ?? [];
         list.push(n);
@@ -217,29 +252,17 @@ export class IoGraph {
     walk(this.sourceFile, (n) => {
       // const api = axios.create({...}) / const client = got.extend({...})
       if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
-        const init = strip(n.initializer);
-        if (ts.isCallExpression(init) && ts.isPropertyAccessExpression(init.expression)) {
-          const obj = strip(init.expression.expression);
-          const method = init.expression.name.text;
-          if (ts.isIdentifier(obj)) {
-            const client =
-              this.axiosNames.has(obj.text) && method === 'create'
-                ? 'axios'
-                : this.gotNames.has(obj.text) && method === 'extend'
-                  ? 'got'
-                  : undefined;
-            if (client) {
-              const options = init.arguments[0];
-              this.instances.set(n.name.text, {
-                name: n.name.text,
-                client,
-                declaration: n,
-                options,
-                timeout: this.optionHas(options, 'timeout'),
-                validateStatus: this.optionHas(options, 'validateStatus'),
-              });
-            }
-          }
+        this.registerInstance(n.name.text, n.initializer, n);
+      }
+      // class X { private http = axios.create({...}) }  →  this.http
+      if (ts.isPropertyDeclaration(n) && n.initializer && (ts.isIdentifier(n.name) || ts.isPrivateIdentifier(n.name))) {
+        this.registerInstance(`this.${n.name.text}`, n.initializer, n);
+      }
+      // this.http = axios.create({...})  (usually in a constructor)
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const left = strip(n.left);
+        if (ts.isPropertyAccessExpression(left) && strip(left.expression).kind === ts.SyntaxKind.ThisKeyword) {
+          this.registerInstance(`this.${left.name.text}`, n.right, n);
         }
       }
     });
@@ -250,15 +273,36 @@ export class IoGraph {
         if (ts.isPropertyAccessExpression(left) && left.name.text === 'timeout') {
           const defaults = strip(left.expression);
           if (ts.isPropertyAccessExpression(defaults) && defaults.name.text === 'defaults') {
-            const target = strip(defaults.expression);
-            if (ts.isIdentifier(target)) {
-              if (this.axiosNames.has(target.text)) this.globalAxiosTimeout = true;
-              const inst = this.instances.get(target.text);
+            const target = dottedName(defaults.expression);
+            if (target) {
+              if (this.axiosNames.has(target)) this.globalAxiosTimeout = true;
+              const inst = this.instances.get(target);
               if (inst) inst.timeout = 'yes';
             }
           }
         }
       }
+    });
+  }
+
+  /** Records `name` as an axios/got instance if `init` is axios.create(...) / got.extend(...). */
+  private registerInstance(name: string, initializer: ts.Expression, declaration: ts.Node): void {
+    const init = strip(initializer);
+    if (!ts.isCallExpression(init) || !ts.isPropertyAccessExpression(init.expression)) return;
+    const obj = strip(init.expression.expression);
+    const method = init.expression.name.text;
+    if (!ts.isIdentifier(obj)) return;
+    const client =
+      this.axiosNames.has(obj.text) && method === 'create' ? 'axios' : this.gotNames.has(obj.text) && method === 'extend' ? 'got' : undefined;
+    if (!client) return;
+    const options = init.arguments[0];
+    this.instances.set(name, {
+      name,
+      client,
+      declaration,
+      options,
+      timeout: this.optionHas(options, 'timeout'),
+      validateStatus: this.optionHas(options, 'validateStatus'),
     });
   }
 
@@ -298,10 +342,16 @@ export class IoGraph {
     }
 
     if (ts.isPropertyAccessExpression(callee)) {
-      const obj = strip(callee.expression);
+      // this.http(...): an instance on a class field, called directly.
+      const whole = dottedName(callee);
+      const direct = whole ? this.instances.get(whole) : undefined;
+      if (direct) {
+        const single = args.length >= 2 ? args[1] : args[0] && !isStringish(args[0]) ? args[0] : undefined;
+        return { call, client: direct.client, method: 'call', instance: direct.name, options: single };
+      }
       const method = callee.name.text;
-      if (!ts.isIdentifier(obj)) return undefined;
-      const name = obj.text;
+      const name = dottedName(callee.expression);
+      if (!name) return undefined;
       if (method === 'fetch' && (name === 'globalThis' || name === 'window' || name === 'self')) {
         return { call, client: 'fetch', method: 'call', options: args[1] };
       }
@@ -320,8 +370,8 @@ export class IoGraph {
   /**
    * Tracks named functions in three forms (plus their exported variants):
    *   function foo() {}            const foo = async () => {}            const foo = async function () {}
-   * plus `export default (...) => {}` (named "default") and CommonJS `exports.foo = () => {}`.
-   * Class/object methods are not tracked: calls to them (`this.foo()`) aren't followed.
+   * plus `export default (...) => {}` (named "default"), CommonJS `exports.foo = () => {}`,
+   * and class methods / arrow-function fields (named "Class.method").
    */
   private collectFunctions(): void {
     const exportedNames = new Set<string>();
@@ -335,6 +385,12 @@ export class IoGraph {
           const statement = n.parent?.parent;
           const exported = statement !== undefined && ts.isVariableStatement(statement) && hasExportModifier(statement);
           this.track(n.name.text, init, statement && ts.isVariableStatement(statement) ? statement : n, exported);
+        }
+      } else if ((ts.isMethodDeclaration(n) || ts.isPropertyDeclaration(n)) && n.parent && ts.isClassLike(n.parent) && n.parent.name) {
+        const member = ts.isIdentifier(n.name) || ts.isPrivateIdentifier(n.name) ? n.name.text : undefined;
+        const fnNode = ts.isMethodDeclaration(n) ? (n.body ? n : undefined) : n.initializer && strip(n.initializer);
+        if (member && fnNode && (ts.isMethodDeclaration(fnNode) || ts.isArrowFunction(fnNode) || ts.isFunctionExpression(fnNode))) {
+          this.track(`${n.parent.name.text}.${member}`, fnNode, n, false);
         }
       } else if (ts.isExportAssignment(n)) {
         // export default <expr>
@@ -379,8 +435,8 @@ export class IoGraph {
       if (n !== body && this.functionsByNode.has(n)) return false;
       if (ts.isCallExpression(n)) {
         if (this.ioCallByNode.has(n)) f.directIo = true;
-        const callee = strip(n.expression);
-        if (ts.isIdentifier(callee)) f.calls.add(callee.text);
+        const name = this.calledName(n);
+        if (name) f.calls.add(name);
         // A function passed as a callback is (almost always) called: items.map(fetchOne).
         for (const arg of n.arguments) {
           const a = strip(arg);
@@ -481,4 +537,12 @@ function isStringish(e: ts.Expression): boolean {
     ts.isTemplateExpression(s) ||
     (ts.isBinaryExpression(s) && s.operatorToken.kind === ts.SyntaxKind.PlusToken)
   );
+}
+
+/** Name of the nearest named class around `node`. */
+function enclosingClassName(node: ts.Node): string | undefined {
+  for (let p = node.parent; p; p = p.parent) {
+    if (ts.isClassLike(p)) return p.name?.text;
+  }
+  return undefined;
 }
