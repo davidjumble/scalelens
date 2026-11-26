@@ -288,9 +288,11 @@ export class IoGraph {
       if (this.axiosNames.has(name) || inst?.client === 'axios') {
         return { call, client: 'axios', method: 'call', instance: inst?.name, options: single };
       }
-      // got(url, options) or got(options)
+      // got(url, options) or got(options). got's first argument is almost always the URL, so a
+      // lone argument only counts as options when we can see it is an object.
       if (this.gotNames.has(name) || inst?.client === 'got') {
-        return { call, client: 'got', method: 'call', instance: inst?.name, options: single };
+        const options = args.length >= 2 ? args[1] : this.resolveObject(args[0]) ? args[0] : undefined;
+        return { call, client: 'got', method: 'call', instance: inst?.name, options };
       }
       return undefined;
     }
